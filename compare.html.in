@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ink depth · annotated regions</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f6f5ee;color:#152c30;margin:0;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:1320px;margin:auto;padding:32px 4vw 26px}
+header,nav,.summary,footer,.plots{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+header{align-items:flex-end;border-bottom:1px solid #bdc7c2;padding-bottom:20px}
+header p{max-width:540px;margin:0;font-size:15px;color:#3a5255}
+h1{font:normal clamp(37px,4.4vw,63px)/1.08 Georgia,serif;margin:4px 0 0;letter-spacing:-.035em}
+small{font-weight:680;letter-spacing:.12em;font-size:11px;color:#38695e}
+nav{padding:19px 0} nav div{display:flex;flex-wrap:wrap;gap:6px}
+button{padding:9px 13px;cursor:pointer;background:transparent;border:1px solid #a9bab5;border-radius:5px;color:#1a3e40;font:inherit;font-size:13px;font-weight:550}
+button:hover{background:#e3e9dd}button[aria-pressed=true]{background:#154e45;color:white;border-color:#154e45}
+input{accent-color:#154e45}label{font-size:13px;cursor:pointer}
+.summary{font-size:13px;padding:8px 0 14px;color:#476367;font-variant-numeric:tabular-nums}
+#area{font-size:18px;font-weight:630;color:#142e32}
+.plots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:12px}
+figure{margin:0} figcaption{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:14px;font-weight:640;gap:5px}
+figcaption b{color:#476367;font-size:13px;font-weight:540;font-variant-numeric:tabular-nums}
+figure:nth-child(2) figcaption,figure:nth-child(2) b{color:#07624f}
+canvas{width:100%;height:auto;display:block;cursor:crosshair;background:repeating-linear-gradient(135deg,#e5e8e2,#e5e8e2 2px,#eaede7 2px,#eaede7 6px)}
+.frame{position:relative;border:1px solid #cfdbd4}
+.pin{position:absolute;display:none;border:1.5px solid #d25b2c;box-shadow:0 0 0 1px #fff;border-radius:50%;width:15px;height:15px;transform:translate(-50%,-50%);pointer-events:none}
+.scale{position:absolute;left:4%;bottom:3%;border-bottom:3px solid #153c38;background:#f5f7f2e0;font-size:10px;min-height:13px;pointer-events:none;text-align:center;white-space:nowrap}
+#probe{margin:13px 0 10px;min-height:42px;border-top:1px solid #bdc7c2;border-bottom:1px solid #bdc7c2;padding:10px 0;font-variant-numeric:tabular-nums;color:#214948}
+footer{font-size:12px;color:#465c5d;align-items:start;gap:6px}
+footer p{max-width:610px;margin:0}a{color:#126256}
+@media(max-width:750px){main{padding:19px 14px}header p{font-size:14px}.plots{grid-template-columns:1fr}nav{padding-bottom:8px}.summary{gap:4px}button{font-size:12px;padding:8px}figure{max-width:490px;width:100%;margin:auto}}
+</style>
+</head>
+<body>
+<main>
+<header><div><small>INK DEPTH &nbsp; / &nbsp; VESUVIUS CHALLENGE</small><h1>Comparing ink predictions</h1></div>
+<p>Both methods use three depth views per model. One moves the same window along the surface normal. The other keeps the center fixed and changes the spacing between samples.</p></header>
+<nav><div id="regions" aria-label="Annotated regions"></div><label><input type="checkbox" id="outline"> Trace label edges</label></nav>
+<section class="summary"><span id="area">Opening the local data…</span><span id="numbers"></span></section>
+<section class="plots">
+<figure><figcaption>Shifted windows <b id="base"></b></figcaption><div class="frame"><canvas aria-label="Shifted predictions"></canvas></div></figure>
+<figure><figcaption>Mixed spacing <b id="mix"></b></figcaption><div class="frame"><canvas aria-label="Mixed predictions"></canvas></div></figure>
+<figure><figcaption>Published labels <b id="fraction"></b></figcaption><div class="frame"><canvas aria-label="Reference mask"></canvas></div></figure>
+</section>
+<div id="probe" aria-live="polite">Point at a panel to compare scores at the same pixel.</div>
+<footer><p>Hatching marks unscored pixels. Black indicates higher probability or a positive label. The display maps 0.25–0.75 to white–black. Readouts are approximate. Each AP uses full-precision scores in this connected region only.</p>
+<p>Labels incorporate iterative pseudo-labeling. <a href="DATA.md">Data credit</a> · <a href="https://scrollprize.org/data_datasets#ink-labels-2026-07">Vesuvius Challenge</a> · <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a></p></footer>
+</main>
+<script>
+const records=/*REGIONS*/[];
+const el=id=>document.getElementById(id),views=Array.from(document.querySelectorAll("canvas"));
+let pixels,active,w,h,revision=0;
+const numeral=n=>n.toLocaleString("en-US");
+const hint="Point at a panel to compare scores at the same pixel.";
+function clearPoint(){el("probe").textContent=hint;document.querySelectorAll(".pin").forEach(pin=>pin.style.display="none")}
+function at(e){
+ if(!pixels)return;
+ const box=e.currentTarget.getBoundingClientRect();
+ const x=Math.max(0,Math.min(w-1,Math.floor(w*(e.clientX-box.left)/box.width)));
+ const y=Math.max(0,Math.min(h-1,Math.floor(h*(e.clientY-box.top)/box.height)));
+ document.querySelectorAll(".pin").forEach(p=>{p.style.display="block";p.style.left=100*(x+.5)/w+"%";p.style.top=100*(y+.5)/h+"%"});
+ const k=4*(y*w+x);
+ const prefix="Pooled row "+(active.origin[0]+y)+", column "+(active.origin[1]+x)+"   ·   ";
+ el("probe").textContent=prefix+(pixels[k+3]?"Shifted "+(pixels[k]/255).toFixed(3)+"   ·   Mixed "+(pixels[k+1]/255).toFixed(3)+"   ·   Reference "+(pixels[k+2]?"ink":"no ink"):"Unscored");
+}
+views.forEach(c=>{
+ for(const cls of ["pin","scale"]){const tag=document.createElement("span");tag.className=cls;c.parentNode.appendChild(tag)}
+ c.addEventListener("pointermove",at);c.addEventListener("pointerdown",at);c.addEventListener("pointerleave",clearPoint);
+});
+function paint(){
+ if(!pixels)return;
+ const trace=el("outline").checked;
+ views.forEach((c,channel)=>{
+   c.width=w;c.height=h;
+   const ctx=c.getContext("2d"),result=ctx.createImageData(w,h),p=result.data;
+   for(let k=0;k<p.length;k+=4){
+      if(!pixels[k+3])continue;
+      let value=channel===2?255-pixels[k+2]:382.5-2*pixels[k+channel];
+      p[k]=p[k+1]=p[k+2]=value;p[k+3]=255;
+      if(trace && channel<2 && pixels[k+2] && (!pixels[k-2]||!pixels[k+6]||!pixels[k-w*4+2]||!pixels[k+w*4+2])){
+          p[k]=239;p[k+1]=104;p[k+2]=47;
+      }
+   }
+   ctx.putImageData(result,0,0);
+   const scale=c.parentNode.querySelector(".scale");
+   scale.style.width=(100000/active.pitch/w)+"%";scale.textContent="1 mm";
+ });
+}
+async function select(i){
+ const change=++revision;clearPoint();pixels=null;
+ const d=records[i],img=new Image();
+ img.src="data:image/png;base64,"+d.png;
+ await img.decode();
+ if(change!==revision)return;
+ active=d;w=img.width;h=img.height;
+ const off=document.createElement("canvas");off.width=w;off.height=h;
+ const ctx=off.getContext("2d");ctx.drawImage(img,0,0);
+ pixels=ctx.getImageData(0,0,w,h).data;
+ el("area").textContent=d.name+"   /   Region "+d.index;
+ el("numbers").textContent=numeral(d.n)+" scored pixels   ·   "+w+" × "+h+" crop   ·   "+d.pitch.toFixed(3)+" µm per pixel";
+ el("base").textContent="AP "+d.ap[0].toFixed(3);el("mix").textContent="AP "+d.ap[1].toFixed(3);
+ el("fraction").textContent=(100*d.positive/d.n).toFixed(1)+"% positive";
+ Array.from(el("regions").children).forEach((b,n)=>b.setAttribute("aria-pressed",n===i));
+ paint();
+}
+records.forEach((d,i)=>{let b=document.createElement("button");b.textContent=d.name+" · "+d.index;b.onclick=()=>select(i);el("regions").appendChild(b)});
+el("outline").onchange=paint;
+select(0);
+</script>
+</body>
+</html>
